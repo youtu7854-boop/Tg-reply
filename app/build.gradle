@@ -1,0 +1,12 @@
+plugins { id 'com.android.application' version '8.5.2' }
+android {
+    namespace 'com.skillclash.tgreply'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.skillclash.tgreply'
+        minSdk 24
+        targetSdk 34
+        versionCode 2
+        versionName '0.2'
+    }
+}
