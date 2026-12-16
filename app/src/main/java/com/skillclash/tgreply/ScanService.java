@@ -163,9 +163,14 @@ public class ScanService extends AccessibilityService {
         pause(1500);
         AccessibilityNodeInfo list = chatList();
         if (list == null) return false;
-        for (int i = 0; i < 40 && list.performAction(
+
+        // unread गिनती के हिसाब से scroll
+        String num = str(tab.getContentDescription()).replaceAll("[^0-9]", "");
+        int pages = num.isEmpty() ? 10 : Integer.parseInt(num) / 6 + 2;
+        for (int i = 0; i < pages && list.performAction(
                 AccessibilityNodeInfo.ACTION_SCROLL_FORWARD); i++) pause(600);
         pause(800);
+
         list = chatList();
         if (list == null) return false;
         int limit = (int) (getResources().getDisplayMetrics().heightPixels * 0.9);
