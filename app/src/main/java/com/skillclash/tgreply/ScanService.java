@@ -48,9 +48,12 @@ public class ScanService extends AccessibilityService {
                 Thread.sleep(8000);
                 Set<String> seen = new HashSet<>();
                 while (running && seen.size() < max) {
-                    if (!openBottomChat()) break;
+                    openBottomChat();
                     String[] head = header();
-                    if (head == null) { back(); break; }
+                    if (head == null) {
+                        back();
+                        throw new Exception("Chat का नाम नहीं पढ़ पाया");
+                    }
                     String name = head[0];
                     if (!seen.add(name)) { back(); break; }
                     boolean person = head[1].startsWith("last seen")
@@ -69,6 +72,8 @@ public class ScanService extends AccessibilityService {
                         } else {
                             left.append("खुद देखें: ").append(name).append('\n');
                         }
+                    } else {
+                        left.append("छोड़ा: ").append(name).append('\n');
                     }
                     pause(1000);
                     back();
@@ -156,23 +161,12 @@ public class ScanService extends AccessibilityService {
         return out;
     }
 
-    private boolean openBottomChat() throws Exception {
-        AccessibilityNodeInfo tab = byDesc("Unread");
-        if (tab == null) throw new Exception("Chat list का Unread tab नहीं मिला");
-        click(tab);
-        pause(1500);
+    private void openBottomChat() throws Exception {
+        if (byDesc("Unread") == null)
+            throw new Exception("Telegram की Unread list खुली रखें");
         AccessibilityNodeInfo list = chatList();
-        if (list == null) return false;
+        if (list == null) throw new Exception("Chat list नहीं मिली");
 
-        // unread गिनती के हिसाब से scroll
-        String num = str(tab.getContentDescription()).replaceAll("[^0-9]", "");
-        int pages = num.isEmpty() ? 10 : Integer.parseInt(num) / 6 + 2;
-        for (int i = 0; i < pages && list.performAction(
-                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD); i++) pause(600);
-        pause(800);
-
-        list = chatList();
-        if (list == null) return false;
         int limit = (int) (getResources().getDisplayMetrics().heightPixels * 0.9);
         AccessibilityNodeInfo pick = null;
         int low = 0;
@@ -183,12 +177,13 @@ public class ScanService extends AccessibilityService {
                 low = r.centerY(); pick = row;
             }
         }
-        if (pick == null) return false;
-        click(pick);
-        pause(2000);
-        if (byDesc("Go back") == null) { tap(pick); pause(2000); }
-        if (byDesc("Go back") == null) throw new Exception("Chat नहीं खुली");
-        return true;
+        if (pick == null) throw new Exception("कोई chat नहीं मिली");
+
+        tap(pick);
+        pause(2500);
+        if (byDesc("Go back") == null) { click(pick); pause(2500); }
+        if (byDesc("Go back") == null)
+            throw new Exception("Chat नहीं खुली (tap y=" + low + ")");
     }
 
     // ---------- inside chat ----------
