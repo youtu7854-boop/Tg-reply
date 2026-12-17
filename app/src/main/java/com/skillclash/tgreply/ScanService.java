@@ -47,15 +47,28 @@ public class ScanService extends AccessibilityService {
             try {
                 Thread.sleep(8000);
                 Set<String> seen = new HashSet<>();
-                while (running && seen.size() < max) {
-                    openBottomChat();
+                int skip = 0, tries = 0;
+                while (running && seen.size() < max && tries++ < max * 3 + 30) {
+                    // नीचे से अगली chat, न बचे तो ऊपर scroll
+                    if (!openChat(skip)) {
+                        AccessibilityNodeInfo list = chatList();
+                        if (list == null || !list.performAction(
+                                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) break;
+                        pause(1500);
+                        skip = 0;
+                        continue;
+                    }
                     String[] head = header();
                     if (head == null) {
                         back();
                         throw new Exception("Chat का नाम नहीं पढ़ पाया");
                     }
                     String name = head[0];
-                    if (!seen.add(name)) { back(); break; }
+                    if (!seen.add(name)) {
+                        back();
+                        skip++;
+                        continue;
+                    }
                     String st = head[1].replace('\u00A0', ' ').toLowerCase();
                     boolean notPerson = st.contains("member")
                             || st.contains("subscriber") || st.equals("bot")
@@ -78,7 +91,8 @@ public class ScanService extends AccessibilityService {
                             boolean ok = type("wt") && click(byDesc("Send"));
                             left.append("WT: ").append(name)
                                 .append(ok ? "" : " (भेजा नहीं)").append('\n');
-                        } else if (!d.equals("SKIP") && quickReply(d)) {
+                        } else if (!d.equals("SKIP") && !d.equals("BUSY")
+                                && quickReply(d)) {
                             sent++;
                             left.append("भेजा ").append(d).append(": ")
                                 .append(name).append('\n');
@@ -89,9 +103,9 @@ public class ScanService extends AccessibilityService {
                     }
                     pause(1000);
                     back();
-                    pause(4000);
+                    pause(3000);
                 }
-                done("खत्म। भेजे: " + sent + "\n" + left);
+                done("खत्म। Chats: " + seen.size() + ", भेजे: " + sent + "\n" + left);
             } catch (Exception e) {
                 done("रुक गया: " + e.getMessage() + "\nभेजे: " + sent + "\n" + left);
             }
@@ -173,29 +187,33 @@ public class ScanService extends AccessibilityService {
         return out;
     }
 
-    private void openBottomChat() throws Exception {
+    private static int middle(AccessibilityNodeInfo n) {
+        Rect r = new Rect();
+        n.getBoundsInScreen(r);
+        return r.centerY();
+    }
+
+    private boolean openChat(int skip) throws Exception {
         if (byDesc("Unread") == null)
             throw new Exception("Telegram की Unread list खुली रखें");
         AccessibilityNodeInfo list = chatList();
         if (list == null) throw new Exception("Chat list नहीं मिली");
 
-        int limit = (int) (getResources().getDisplayMetrics().heightPixels * 0.9);
-        AccessibilityNodeInfo pick = null;
-        int low = 0;
+        int h = getResources().getDisplayMetrics().heightPixels;
+        List<AccessibilityNodeInfo> visible = new ArrayList<>();
         for (AccessibilityNodeInfo row : rows(list)) {
-            Rect r = new Rect();
-            row.getBoundsInScreen(r);
-            if (r.centerY() < limit && r.centerY() > low) {
-                low = r.centerY(); pick = row;
-            }
+            int y = middle(row);
+            if (y > h * 0.2 && y < h * 0.9) visible.add(row);
         }
-        if (pick == null) throw new Exception("कोई chat नहीं मिली");
+        visible.sort((a, b) -> middle(b) - middle(a));
+        if (skip >= visible.size()) return false;
 
+        AccessibilityNodeInfo pick = visible.get(skip);
         tap(pick);
         pause(2500);
         if (byDesc("Go back") == null) { click(pick); pause(2500); }
-        if (byDesc("Go back") == null)
-            throw new Exception("Chat नहीं खुली (tap y=" + low + ")");
+        if (byDesc("Go back") == null) throw new Exception("Chat नहीं खुली");
+        return true;
     }
 
     // ---------- inside chat ----------
@@ -295,24 +313,33 @@ public class ScanService extends AccessibilityService {
             new JSONObject().put("parts", new JSONArray().put(
                 new JSONObject().put("text", prompt)))));
 
-        HttpURLConnection c = (HttpURLConnection) new URL(
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            + model + ":generateContent").openConnection();
-        c.setConnectTimeout(30000);
-        c.setReadTimeout(90000);
-        c.setRequestMethod("POST");
-        c.setRequestProperty("Content-Type", "application/json");
-        c.setRequestProperty("x-goog-api-key", key);
-        c.setDoOutput(true);
-        try (OutputStream o = c.getOutputStream()) {
-            o.write(body.toString().getBytes("UTF-8"));
+        String json = null;
+        for (int attempt = 1; attempt <= 4 && json == null; attempt++) {
+            HttpURLConnection c = (HttpURLConnection) new URL(
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                + model + ":generateContent").openConnection();
+            c.setConnectTimeout(30000);
+            c.setReadTimeout(90000);
+            c.setRequestMethod("POST");
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("x-goog-api-key", key);
+            c.setDoOutput(true);
+            try (OutputStream o = c.getOutputStream()) {
+                o.write(body.toString().getBytes("UTF-8"));
+            }
+            int code = c.getResponseCode();
+            if (code == 200) {
+                try (Scanner s = new Scanner(c.getInputStream(), "UTF-8")) {
+                    json = s.useDelimiter("\\A").next();
+                }
+            } else if (code == 429 || code == 500 || code == 503) {
+                if (attempt < 4) Thread.sleep(attempt * 5000L);
+            } else {
+                throw new IOException("Gemini code " + code);
+            }
         }
-        if (c.getResponseCode() != 200)
-            throw new IOException("Gemini code " + c.getResponseCode());
-        String json;
-        try (Scanner s = new Scanner(c.getInputStream(), "UTF-8")) {
-            json = s.useDelimiter("\\A").next();
-        }
+        if (json == null) return "BUSY";
+
         String a = new JSONObject(json).getJSONArray("candidates")
             .getJSONObject(0).getJSONObject("content").getJSONArray("parts")
             .getJSONObject(0).getString("text").replaceAll("[^A-Za-z]", "");
