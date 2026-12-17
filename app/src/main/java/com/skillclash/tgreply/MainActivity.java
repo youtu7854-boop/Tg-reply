@@ -25,7 +25,9 @@ public class MainActivity extends Activity {
       + "link = asks for social links\n"
       + "Pro = problem is not clear\n"
       + "Important: answer WT if the customer sent a match number or app "
-      + "username. A game ID or 'my id' alone is not WT, answer SKIP.";
+      + "username. A game ID or 'my id' alone is not WT.\n"
+      + "Important: if the customer asks for a refund and gave no match "
+      + "number or username, answer Match, even if they blame the host.";
 
     private TextView status;
     private EditText key, model, rules, pinned, max;
@@ -45,7 +47,7 @@ public class MainActivity extends Activity {
         model = field(box, "Model", prefs.getString("model", "gemini-flash-latest"));
         pinned = field(box, "Pinned नाम (हर line में एक)",
                 prefs.getString("pinned", ""));
-        max = field(box, "कितनी chats", prefs.getString("max", "2"));
+        max = field(box, "कितनी chats (0 = STOP तक)", prefs.getString("max", "2"));
 
         button(box, "Permission ON", () ->
             startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
@@ -64,6 +66,11 @@ public class MainActivity extends Activity {
         button(box, "STOP", () -> {
             ScanService.running = false;
             say("STOP");
+        });
+        button(box, "Screen info copy", () -> {
+            ClipboardManager c = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            c.setPrimaryClip(ClipData.newPlainText("scan", ScanService.tree));
+            say("Copy हो गया");
         });
 
         rules = field(box, "Shortcut = कब भेजना है", prefs.getString("rules", RULES));
