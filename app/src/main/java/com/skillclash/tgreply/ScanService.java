@@ -56,9 +56,20 @@ public class ScanService extends AccessibilityService {
                     }
                     String name = head[0];
                     if (!seen.add(name)) { back(); break; }
-                    boolean person = head[1].startsWith("last seen")
-                            || head[1].startsWith("online");
-                    if (person && !isPinned(name, pinned)) {
+                    String st = head[1].replace('\u00A0', ' ').toLowerCase();
+                    boolean notPerson = st.contains("member")
+                            || st.contains("subscriber") || st.equals("bot")
+                            || st.contains("monthly user")
+                            || st.contains("service notifications");
+
+                    if (notPerson) {
+                        left.append("Group/bot छोड़ा: ").append(name).append('\n');
+                    } else if (isPinned(name, pinned)) {
+                        left.append("Pinned छोड़ा: ").append(name).append('\n');
+                    } else if (!hasUnreadMark()) {
+                        left.append("Unread निशान नहीं मिला: ")
+                            .append(name).append('\n');
+                    } else {
                         AccessibilityNodeInfo down = byDesc("Go to bottom");
                         if (down != null) { click(down); pause(1000); }
                         String d = decide(key, model, rules, pending());
@@ -69,11 +80,12 @@ public class ScanService extends AccessibilityService {
                                 .append(ok ? "" : " (भेजा नहीं)").append('\n');
                         } else if (!d.equals("SKIP") && quickReply(d)) {
                             sent++;
+                            left.append("भेजा ").append(d).append(": ")
+                                .append(name).append('\n');
                         } else {
-                            left.append("खुद देखें: ").append(name).append('\n');
+                            left.append("खुद देखें (").append(d).append("): ")
+                                .append(name).append('\n');
                         }
-                    } else {
-                        left.append("छोड़ा: ").append(name).append('\n');
                     }
                     pause(1000);
                     back();
@@ -197,6 +209,13 @@ public class ScanService extends AccessibilityService {
                     d.substring(i + 1).trim() };
         }
         return null;
+    }
+
+    private boolean hasUnreadMark() throws Exception {
+        return find(n -> str(n.getText()).trim()
+                    .equalsIgnoreCase("Unread Messages")
+                || str(n.getContentDescription()).trim()
+                    .equalsIgnoreCase("Unread Messages")) != null;
     }
 
     private boolean isPinned(String name, String pinned) {
