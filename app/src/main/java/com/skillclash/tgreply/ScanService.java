@@ -3,12 +3,15 @@ package com.skillclash.tgreply;
 import android.accessibilityservice.*;
 import android.graphics.*;
 import android.os.*;
+import android.view.*;
 import android.view.accessibility.*;
+import android.widget.Button;
 import android.widget.Toast;
 import org.json.*;
 import java.io.*;
 import java.net.*;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.function.Predicate;
 
 public class ScanService extends AccessibilityService {
@@ -16,6 +19,7 @@ public class ScanService extends AccessibilityService {
     static String result = "", tree = "";
     static volatile boolean running;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private Button stopButton;
 
     @Override protected void onServiceConnected() { instance = this; }
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
@@ -38,23 +42,34 @@ public class ScanService extends AccessibilityService {
         }).start();
     }
 
+    // max = 0 मतलब STOP दबाने तक
     void autoLater(String key, String model, String rules, String pinned, int max) {
         if (running) return;
         running = true;
+        showStop(true);
         new Thread(() -> {
             StringBuilder left = new StringBuilder();
-            int sent = 0;
+            int sent = 0, handled = 0, skip = 0, pages = 0;
+            boolean newRound = true;
+            Set<String> seen = new HashSet<>();
             try {
-                Thread.sleep(8000);
-                Set<String> seen = new HashSet<>();
-                int skip = 0, tries = 0;
-                while (running && seen.size() < max && tries++ < max * 3 + 30) {
-                    // नीचे से अगली chat, न बचे तो ऊपर scroll
+                pause(8000);
+                while (running && (max <= 0 || handled < max)) {
+                    if (newRound) {
+                        pages = goToBottom();
+                        seen.clear();
+                        skip = 0;
+                        newRound = false;
+                    }
                     if (!openChat(skip)) {
                         AccessibilityNodeInfo list = chatList();
-                        if (list == null || !list.performAction(
-                                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) break;
-                        pause(1500);
+                        if (pages-- > 0 && list != null && list.performAction(
+                                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
+                            pause(1500);
+                        } else {
+                            pause(30000);
+                            newRound = true;
+                        }
                         skip = 0;
                         continue;
                     }
@@ -64,29 +79,28 @@ public class ScanService extends AccessibilityService {
                         throw new Exception("Chat का नाम नहीं पढ़ पाया");
                     }
                     String name = head[0];
-                    if (!seen.add(name)) {
-                        back();
-                        skip++;
-                        continue;
-                    }
+                    if (!seen.add(name)) { back(); skip++; continue; }
+                    handled++;
                     String st = head[1].replace('\u00A0', ' ').toLowerCase();
                     boolean notPerson = st.contains("member")
                             || st.contains("subscriber") || st.equals("bot")
                             || st.contains("monthly user")
                             || st.contains("service notifications");
 
-                    if (notPerson) {
-                        left.append("Group/bot छोड़ा: ").append(name).append('\n');
-                    } else if (isPinned(name, pinned)) {
-                        left.append("Pinned छोड़ा: ").append(name).append('\n');
+                    if (notPerson || isPinned(name, pinned)) {
+                        left.append("छोड़ा: ").append(name).append('\n');
                     } else if (!hasUnreadMark()) {
-                        left.append("Unread निशान नहीं मिला: ")
-                            .append(name).append('\n');
+                        left.append("Unread निशान नहीं: ").append(name).append('\n');
                     } else {
                         AccessibilityNodeInfo down = byDesc("Go to bottom");
                         if (down != null) { click(down); pause(1000); }
-                        String d = decide(key, model, rules, pending());
-                        if (!running) break;
+                        String d;
+                        try {
+                            d = decide(key, model, rules, pending());
+                        } catch (SocketTimeoutException | UnknownHostException e) {
+                            d = "BUSY";
+                        }
+                        if (!running) throw new Exception("STOP दबाया गया");
                         if (d.equals("WT")) {
                             boolean ok = type("wt") && click(byDesc("Send"));
                             left.append("WT: ").append(name)
@@ -101,21 +115,100 @@ public class ScanService extends AccessibilityService {
                                 .append(name).append('\n');
                         }
                     }
+                    if (left.length() > 3000) left.delete(0, left.length() - 3000);
                     pause(1000);
                     back();
                     pause(3000);
                 }
-                done("खत्म। Chats: " + seen.size() + ", भेजे: " + sent + "\n" + left);
+                done("खत्म। भेजे: " + sent + "\n" + left);
             } catch (Exception e) {
                 done("रुक गया: " + e.getMessage() + "\nभेजे: " + sent + "\n" + left);
             }
             running = false;
+            showStop(false);
         }).start();
+    }
+
+    private void showStop(boolean on) {
+        main.post(() -> {
+            WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+            if (on && stopButton == null) {
+                stopButton = new Button(this);
+                stopButton.setText("STOP");
+                stopButton.setOnClickListener(v -> running = false);
+                WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                    -2, -2,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                    PixelFormat.TRANSLUCENT);
+                p.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                wm.addView(stopButton, p);
+            } else if (!on && stopButton != null) {
+                wm.removeView(stopButton);
+                stopButton = null;
+            }
+        });
+    }
+
+    // ---------- unread गोला ----------
+    private Bitmap screenshot() throws Exception {
+        if (Build.VERSION.SDK_INT < 30)
+            throw new Exception("Android 11 या ऊपर चाहिए");
+        CountDownLatch latch = new CountDownLatch(1);
+        Bitmap[] out = new Bitmap[1];
+        int[] error = new int[1];
+        takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(),
+                new TakeScreenshotCallback() {
+            @Override public void onSuccess(ScreenshotResult r) {
+                Bitmap hw = Bitmap.wrapHardwareBuffer(
+                        r.getHardwareBuffer(), r.getColorSpace());
+                if (hw != null) out[0] = hw.copy(Bitmap.Config.ARGB_8888, false);
+                r.getHardwareBuffer().close();
+                latch.countDown();
+            }
+            @Override public void onFailure(int code) {
+                error[0] = code;
+                latch.countDown();
+            }
+        });
+        latch.await(5, TimeUnit.SECONDS);
+        if (out[0] == null)
+            throw new Exception("Screenshot नहीं हुआ (code " + error[0] + ")");
+        return out[0];
+    }
+
+    private static int diff(int a, int b) {
+        return Math.abs(Color.red(a) - Color.red(b))
+             + Math.abs(Color.green(a) - Color.green(b))
+             + Math.abs(Color.blue(a) - Color.blue(b));
+    }
+
+    private boolean hasBadge(Bitmap img, Rect r) {
+        int w = img.getWidth();
+        int bw = Math.max(4, w / 80), bh = Math.max(10, w / 34);
+        int cy = Math.min(Math.max(r.centerY(), 0), img.getHeight() - 1);
+        int bg = img.getPixel(w - w / 70, cy);
+        int bottom = Math.min(r.bottom, img.getHeight());
+        for (int x = w * 86 / 100; x + bw < w * 97 / 100; x += 3)
+            for (int y = cy; y + bh < bottom; y += 3)
+                if (solid(img, x, y, bw, bh, bg)) return true;
+        return false;
+    }
+
+    private boolean solid(Bitmap img, int x, int y, int bw, int bh, int bg) {
+        int first = img.getPixel(x, y);
+        if (diff(first, bg) < 40) return false;
+        for (int i = 0; i < bw; i += 2)
+            for (int j = 0; j < bh; j += 2)
+                if (diff(img.getPixel(x + i, y + j), first) > 30) return false;
+        return true;
     }
 
     // ---------- screen ----------
     private void pause(long ms) throws Exception {
-        Thread.sleep(ms);
+        for (long t = 0; t < ms && running; t += 500)
+            Thread.sleep(Math.min(500, ms - t));
         if (!running) throw new Exception("STOP दबाया गया");
     }
 
@@ -155,15 +248,40 @@ public class ScanService extends AccessibilityService {
     }
 
     private void tap(AccessibilityNodeInfo n) {
-        Rect r = new Rect();
-        n.getBoundsInScreen(r);
+        Rect r = bounds(n);
         Path p = new Path();
         p.moveTo(r.centerX(), r.centerY());
         dispatchGesture(new GestureDescription.Builder().addStroke(
             new GestureDescription.StrokeDescription(p, 0, 80)).build(), null, null);
     }
 
+    private static Rect bounds(AccessibilityNodeInfo n) {
+        Rect r = new Rect();
+        n.getBoundsInScreen(r);
+        return r;
+    }
+
     // ---------- chat list ----------
+    private int goToBottom() throws Exception {
+        AccessibilityNodeInfo all = byDesc("All");
+        if (all != null) { click(all); pause(1500); }
+        AccessibilityNodeInfo tab = byDesc("Unread");
+        if (tab == null)
+            throw new Exception("Telegram की Unread list खुली रखें");
+        String num = str(tab.getContentDescription()).replaceAll("[^0-9]", "");
+        click(tab);
+        pause(1500);
+        int pages = num.isEmpty() ? 2 : Integer.parseInt(num) / 6 + 2;
+        for (int i = 0; i < pages; i++) {
+            AccessibilityNodeInfo list = chatList();
+            if (list == null || !list.performAction(
+                    AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) break;
+            pause(600);
+        }
+        pause(800);
+        return pages + 2;
+    }
+
     private AccessibilityNodeInfo chatList() throws Exception {
         AccessibilityNodeInfo best = null;
         int most = 0;
@@ -187,28 +305,25 @@ public class ScanService extends AccessibilityService {
         return out;
     }
 
-    private static int middle(AccessibilityNodeInfo n) {
-        Rect r = new Rect();
-        n.getBoundsInScreen(r);
-        return r.centerY();
-    }
-
     private boolean openChat(int skip) throws Exception {
         if (byDesc("Unread") == null)
             throw new Exception("Telegram की Unread list खुली रखें");
+        Bitmap shot = screenshot();
         AccessibilityNodeInfo list = chatList();
-        if (list == null) throw new Exception("Chat list नहीं मिली");
+        if (list == null) return false;
 
-        int h = getResources().getDisplayMetrics().heightPixels;
-        List<AccessibilityNodeInfo> visible = new ArrayList<>();
+        int h = shot.getHeight();
+        List<AccessibilityNodeInfo> unread = new ArrayList<>();
         for (AccessibilityNodeInfo row : rows(list)) {
-            int y = middle(row);
-            if (y > h * 0.2 && y < h * 0.9) visible.add(row);
+            Rect r = bounds(row);
+            if (r.centerY() > h * 0.2 && r.centerY() < h * 0.9
+                    && hasBadge(shot, r)) unread.add(row);
         }
-        visible.sort((a, b) -> middle(b) - middle(a));
-        if (skip >= visible.size()) return false;
+        shot.recycle();
+        unread.sort((a, b) -> bounds(b).centerY() - bounds(a).centerY());
+        if (skip >= unread.size()) return false;
 
-        AccessibilityNodeInfo pick = visible.get(skip);
+        AccessibilityNodeInfo pick = unread.get(skip);
         tap(pick);
         pause(2500);
         if (byDesc("Go back") == null) { click(pick); pause(2500); }
@@ -242,7 +357,6 @@ public class ScanService extends AccessibilityService {
         return false;
     }
 
-    // customer messages after our last reply
     private List<String> pending() throws Exception {
         List<String> out = new ArrayList<>();
         for (AccessibilityNodeInfo n : nodes()) {
@@ -263,28 +377,43 @@ public class ScanService extends AccessibilityService {
         b.putCharSequence(
             AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
         boolean ok = box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
-        pause(1500);
+        if (running) pause(1500); else Thread.sleep(1500);
         return ok;
     }
 
     private boolean quickReply(String shortcut) throws Exception {
-        String want = (shortcut.startsWith("/") ? shortcut : "/" + shortcut)
-                .toLowerCase();
-        if (!type(want)) return false;
-        AccessibilityNodeInfo item = find(n -> {
+        String want = shortcut.startsWith("/") ? shortcut : "/" + shortcut;
+        String low = want.toLowerCase();
+        type("");
+        if (!type(want)) throw new Exception("message box में type नहीं हुआ");
+        Predicate<AccessibilityNodeInfo> match = n -> {
             String t = str(n.getText()).toLowerCase();
-            return t.startsWith(want + " ") || t.startsWith(want + "\n");
-        });
-        if (item == null) { type(""); return false; }
-        if (!click(item)) tap(item);
-        pause(2000);
-        AccessibilityNodeInfo box =
-            find(n -> str(n.getClassName()).endsWith("EditText"));
-        if (box != null && str(box.getText()).equalsIgnoreCase(want)) {
+            return t.startsWith(low + " ") || t.startsWith(low + "\n");
+        };
+        AccessibilityNodeInfo item = find(match);
+        if (item == null) { pause(2000); item = find(match); }
+        if (item == null) {
             type("");
-            return false;
+            throw new Exception(want + " की list नहीं दिखी");
+        }
+        tap(item);
+        pause(2500);
+        if (boxHas(want)) {
+            item = find(match);
+            if (item != null) click(item);
+            pause(2500);
+        }
+        if (boxHas(want)) {
+            type("");
+            throw new Exception(want + " पर tap हुआ पर गया नहीं");
         }
         return true;
+    }
+
+    private boolean boxHas(String s) throws Exception {
+        AccessibilityNodeInfo box =
+            find(n -> str(n.getClassName()).endsWith("EditText"));
+        return box != null && str(box.getText()).equalsIgnoreCase(s);
     }
 
     private void back() throws Exception {
@@ -346,7 +475,8 @@ public class ScanService extends AccessibilityService {
 
         if (a.equalsIgnoreCase("WT")) return "WT";
         for (String line : rules.split("\n"))
-            if (line.split("=")[0].trim().equalsIgnoreCase(a)) return "/" + a;
+            if (line.split("=")[0].trim().equalsIgnoreCase(a))
+                return "/" + line.split("=")[0].trim();
         return "SKIP";
     }
 
