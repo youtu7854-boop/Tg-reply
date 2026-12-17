@@ -32,11 +32,7 @@ public class ScanService extends AccessibilityService {
         new Thread(() -> {
             try {
                 Thread.sleep(8000);
-                StringBuilder all = new StringBuilder();
-                for (AccessibilityNodeInfo n : nodes())
-                    all.append(n.getClassName()).append(" text=").append(n.getText())
-                       .append(" desc=").append(n.getContentDescription()).append('\n');
-                tree = all.toString();
+                saveTree();
                 done("भेजता: " + decide(key, model, rules, pending()));
             } catch (Exception e) { done("Error: " + e.getMessage()); }
         }).start();
@@ -228,6 +224,14 @@ public class ScanService extends AccessibilityService {
         for (int i = 0; i < n.getChildCount(); i++) collect(n.getChild(i), out);
     }
 
+    private void saveTree() throws Exception {
+        StringBuilder all = new StringBuilder();
+        for (AccessibilityNodeInfo n : nodes())
+            all.append(n.getClassName()).append(" text=").append(n.getText())
+               .append(" desc=").append(n.getContentDescription()).append('\n');
+        tree = all.toString();
+    }
+
     private static String str(CharSequence c) { return c == null ? "" : c.toString(); }
 
     private AccessibilityNodeInfo find(Predicate<AccessibilityNodeInfo> p)
@@ -369,14 +373,28 @@ public class ScanService extends AccessibilityService {
         return out;
     }
 
+    private AccessibilityNodeInfo messageBox() throws Exception {
+        return find(n -> str(n.getClassName()).endsWith("EditText"));
+    }
+
     private boolean type(String text) throws Exception {
-        AccessibilityNodeInfo box =
-            find(n -> str(n.getClassName()).endsWith("EditText"));
+        AccessibilityNodeInfo box = messageBox();
         if (box == null) return false;
+        box.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         Bundle b = new Bundle();
         b.putCharSequence(
             AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
         boolean ok = box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+        Thread.sleep(500);
+
+        // cursor आखिर में, ताकि Quick Reply list खुले
+        box.refresh();
+        Bundle sel = new Bundle();
+        sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT,
+                text.length());
+        sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT,
+                text.length());
+        box.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel);
         if (running) pause(1500); else Thread.sleep(1500);
         return ok;
     }
@@ -387,12 +405,15 @@ public class ScanService extends AccessibilityService {
         type("");
         if (!type(want)) throw new Exception("message box में type नहीं हुआ");
         Predicate<AccessibilityNodeInfo> match = n -> {
-            String t = str(n.getText()).toLowerCase();
-            return t.startsWith(low + " ") || t.startsWith(low + "\n");
+            if (str(n.getClassName()).endsWith("EditText")) return false;
+            String t = (str(n.getText()) + " ").toLowerCase();
+            return t.startsWith(low)
+                    && !Character.isLetterOrDigit(t.charAt(low.length()));
         };
         AccessibilityNodeInfo item = find(match);
-        if (item == null) { pause(2000); item = find(match); }
+        if (item == null) { pause(3000); item = find(match); }
         if (item == null) {
+            saveTree();
             type("");
             throw new Exception(want + " की list नहीं दिखी");
         }
@@ -404,6 +425,7 @@ public class ScanService extends AccessibilityService {
             pause(2500);
         }
         if (boxHas(want)) {
+            saveTree();
             type("");
             throw new Exception(want + " पर tap हुआ पर गया नहीं");
         }
@@ -411,8 +433,7 @@ public class ScanService extends AccessibilityService {
     }
 
     private boolean boxHas(String s) throws Exception {
-        AccessibilityNodeInfo box =
-            find(n -> str(n.getClassName()).endsWith("EditText"));
+        AccessibilityNodeInfo box = messageBox();
         return box != null && str(box.getText()).equalsIgnoreCase(s);
     }
 
